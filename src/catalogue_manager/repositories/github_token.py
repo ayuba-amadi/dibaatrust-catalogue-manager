@@ -37,6 +37,12 @@ class GitHubTokenSource:
                 if response.status_code != 200:
                     if response.status_code == 403 and response.headers.get("x-ratelimit-remaining") == "0":
                         raise SourceError("GitHub API rate limit reached.")
+                    if response.status_code == 401:
+                        raise SourceError("GitHub repository credential was rejected.")
+                    if response.status_code == 403:
+                        raise SourceError("GitHub repository credential lacks permission for this asset.")
+                    if response.status_code == 404:
+                        raise SourceError("GitHub asset was not found at the verified source commit.")
                     raise SourceError("Private repository asset is unavailable or access is denied.")
                 chunks = []
                 received = 0

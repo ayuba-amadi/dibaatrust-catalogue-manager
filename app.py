@@ -5,6 +5,7 @@ import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from math import ceil
+from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 import streamlit as st
@@ -119,6 +120,19 @@ def price_for(product, currency):
     prices = [v for v in product.variants if v.get("currency") == currency and v.get("price") is not None]
     return f"{currency} {prices[0]['price']} ({prices[0].get('name') or 'variant'}; Not Verified)" if prices else "Not Available"
 
+def customer_github_url(path):
+    return "https://github.com/ayuba-amadi/aa-kuraye-shopify/blob/" + source_commit + "/" + quote(path, safe="/")
+
+def customer_description(product):
+    text = (product.description or product.short_description or "").strip()
+    lines = text.splitlines()
+    while lines and (not lines[0].strip() or lines[0].lstrip().startswith("#") or lines[0].lower().startswith(("product code:", "version:"))):
+        lines.pop(0)
+    cleaned = "\n".join(lines).strip()
+    if product.name and cleaned.startswith(product.name):
+        cleaned = cleaned[len(product.name):].lstrip(" \n:#")
+    return cleaned
+
 def open_product(key):
     st.session_state.selected_product = key
     st.session_state.page_id = "product_details"
@@ -130,6 +144,13 @@ def return_to_catalogue():
 
 def sync_navigation():
     st.session_state.page_id = st.session_state.nav_widget
+
+def prepare_customer_download(product):
+    try:
+        st.session_state.customer_download = (product.key, asset_bytes(product.customer_oid, product.customer_size))
+        st.session_state.customer_download_error = None
+    except SourceError as exc:
+        st.session_state.customer_download_error = str(exc)
 
 st.markdown("""<style>
 h1, h2, h3 { color: #39217D; }
@@ -150,7 +171,7 @@ st.title(PAGE_LABELS[page])
 
 if page == "product_catalogue":
     packaged = [p for p in products if not p.planned]
-    st.caption(f"{len(packaged)} products represented by primary customer packages · source commit {source_commit[:12]}")
+    st.caption(f"{len(packaged)} products represented by primary customer packages")
     if not inventory_complete:
         st.warning("The inventory snapshot is partial; catalogue counts may be incomplete.")
     search = st.text_input("Search name, code or SKU")
@@ -196,8 +217,7 @@ if page == "product_catalogue":
                 with col:
                     st.subheader(p.name)
                     st.caption(f"{available(p.code)} · {available(p.category)}")
-                    st.write(price_for(p, currency))
-                    st.caption(f"Customer ZIP: {'Yes' if p.customer_path else 'No'} · Listing ZIP: {'Yes' if p.listing_path else 'No'}")
+                    st.write(price_for(p, currency).split(" (")[0])
                     thumb = thumbnail_path(thumbnail_dir, p.key)
                     if thumb.is_file():
                         st.image(str(thumb), width=160)
@@ -237,38 +257,43 @@ else:
                 product_index.clear()
         except SourceError as exc:
             st.warning(f"Listing package details unavailable: {exc}")
-    st.caption(f"{available(product.code)} · {'Planned' if product.planned else 'Primary package record'}")
     for conflict in product.conflicts:
         st.warning(conflict)
-    identity = {"Name": product.name, "Code": product.code, "Slug": product.slug,
-        "SKU": product.variants[0].get("sku") if product.variants else None, "Category": product.category,
-        "Version": product.version, "Product type": product.product_type}
     st.header("Product identity")
-    for label, value in identity.items():
+    identity = (("Name", product.name), ("Code", product.code), ("Category", product.category),
+        ("Version", product.version), ("Slug", product.slug))
+    for label, value in identity:
         st.write(f"**{label}:** {available(value)}")
+        if label in {"Name", "Slug"}:
+            st.code(str(available(value)), language=None)
     st.header("Description")
-    st.write(available(product.short_description))
-    if product.description:
-        # Repository text is displayed as code to preserve formatting without executing HTML.
-        st.code(product.description, language=None)
-    else:
-        st.write("Not Available")
-    for label, values in (("Features", product.features), ("Package contents", product.contents),
-                          ("Intended audience", product.audience), ("Use cases", product.use_cases),
-                          ("Technical specifications", product.specifications), ("Applicable frameworks", product.frameworks)):
-        st.subheader(label)
-        st.write("\n".join(values) if values else "Not Available")
-    st.subheader("Licence terms")
-    st.write(available(product.licence_terms))
-    st.subheader("SEO")
-    st.write(f"Title: {available(product.seo_title)}")
-    st.write(f"Description: {available(product.seo_description)}")
+    description = customer_description(product)
+    st.write(description or "Not Available")
+    if product.features or product.contents:
+        extras = []
+        if product.features:
+            extras.append("Features\n" + "\n".join(f"- {x}" for x in product.features))
+        if product.contents:
+            extras.append("Package contents\n" + "\n".join(f"- {x}" for x in product.contents))
+        st.write("\n\n".join(extras))
     st.header("Pricing and licence variants")
     if product.variants:
-        st.dataframe([{**v, "status": v.get("status") or "Not Verified"} for v in product.variants], hide_index=True, width="stretch")
+        pricing = []
+        for variant in product.variants:
+            pricing.append({"Licence": variant.get("name") or "Not Available", "SKU": variant.get("sku") or "Not Available",
+                "Currency": variant.get("currency") or "Not Available", "Price": variant.get("price") or "Not Available"})
+        st.dataframe(pricing, hide_index=True, width="stretch")
+        st.caption("Prices are source values and remain subject to commercial verification.")
+        for index, variant in enumerate(product.variants):
+            st.write(f"**{variant.get('name') or 'Licence'}**")
+            if product.customer_path:
+                st.button("Copy Link", key=f"copy_link_{product.key}_{index}")
+                st.button("Download ZIP", key=f"licence_zip_{product.key}_{index}",
+                    on_click=prepare_customer_download, args=(product,))
     else:
         st.write("Not Available")
     st.header("Product images")
+    image_failures = 0
     if product.images:
         for image in product.images:
             try:
@@ -286,53 +311,23 @@ else:
                     st.image(image_bytes, caption=image["filename"] + dimensions)
                 st.download_button("Download " + image["filename"], image_bytes, file_name=image["filename"], key="image_" + image["path"] + str(image["member"]))
             except SourceError as exc:
-                st.warning(f"Image unavailable: {exc}")
+                image_failures += 1
+        if image_failures:
+            st.info("Some product images are temporarily unavailable.")
     else:
         st.write("Not Available")
     st.header("Customer package")
     if product.customer_path:
         st.write(f"Filename: {Path(product.customer_path).name}")
-        st.write(f"Version: {available(product.version)} · Size: {available(product.customer_size)} bytes")
-        st.write("Repository-relative path:")
-        st.code(product.customer_path, language=None)
-        st.caption("Internal package reference. Customer delivery must use a server-side endpoint that checks payment and entitlement.")
-        if st.button("Prepare administrator customer ZIP download"):
-            try:
-                st.session_state.customer_download = (product.key, asset_bytes(product.customer_oid, product.customer_size))
-            except SourceError as exc:
-                st.error(str(exc))
+        github_url = customer_github_url(product.customer_path)
+        st.link_button("Open GitHub file", github_url)
+        st.caption("Private administrator reference; this is not a customer delivery URL.")
+        st.button("Copy GitHub Link", key=f"copy_customer_link_{product.key}")
+        st.button("Prepare administrator customer ZIP download", on_click=prepare_customer_download, args=(product,))
+        if st.session_state.get("customer_download_error"):
+            st.info(st.session_state.customer_download_error)
         prepared = st.session_state.get("customer_download")
         if prepared and prepared[0] == product.key:
             st.download_button("Download customer ZIP", prepared[1], file_name=Path(product.customer_path).name, mime="application/zip")
     else:
         st.write("Not Available")
-    st.header("Listing package")
-    if product.listing_path:
-        st.code(product.listing_path, language=None)
-        if listing_bytes:
-            from catalogue_manager.services.product_catalogue import inspect_zip
-            try:
-                _, entries = inspect_zip(listing_bytes)
-                documents = [e.filename for e in entries if not e.is_dir() and Path(e.filename).suffix.lower() in {".json", ".md", ".txt", ".pdf", ".docx", ".csv"} and e.file_size <= 5_000_000]
-                if documents:
-                    with st.expander("Listing documents"):
-                        selected_document = st.selectbox("Document", documents)
-                        document_bytes = read_archive_member(listing_bytes, selected_document, max_bytes=5_000_000)
-                        st.download_button("Download selected listing document", document_bytes, file_name=Path(selected_document).name)
-            except SourceError as exc:
-                st.warning(f"Listing documents unavailable: {exc}")
-            st.download_button("Download listing ZIP", listing_bytes, file_name=Path(product.listing_path).name, mime="application/zip")
-    else:
-        st.write("Not Available")
-    st.header("Dibaa Trust registration")
-    registration = {"Name": product.name, "Slug": product.slug, "SKU": product.variants[0].get("sku") if product.variants else None,
-        "Description": product.description, "NGN price": price_for(product, "NGN"), "GBP price": price_for(product, "GBP"),
-        "EUR price": price_for(product, "EUR"), "USD price": price_for(product, "USD"),
-        "Product images": "\n".join(i["filename"] for i in product.images) or None,
-        "Customer package reference": product.customer_path}
-    for label, value in registration.items():
-        st.write(label)
-        st.code(str(available(value)), language=None)
-    if st.button("Copy Product Information"):
-        st.code("\n\n".join(f"{label}: {available(value)}" for label, value in registration.items()), language=None)
-    st.caption("Source evidence: " + "; ".join(product.evidence))
