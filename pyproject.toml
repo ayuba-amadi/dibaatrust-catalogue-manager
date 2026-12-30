@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dibaatrust-catalogue-manager"
+version = "0.1.0"
+description = "Internal catalogue migration administration foundation"
+requires-python = ">=3.12"
+dependencies = ["streamlit[auth]>=1.69,<2", "requests>=2,<3", "Pillow>=10,<15"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
