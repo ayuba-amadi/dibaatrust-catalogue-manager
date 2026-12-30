@@ -1,7 +1,9 @@
 """Dibaa Trust internal product catalogue viewer."""
 import json
+import io
 import os
 import sys
+import zipfile
 from dataclasses import asdict, replace
 from pathlib import Path
 from math import ceil
@@ -120,6 +122,34 @@ def price_for(product, currency):
     prices = [v for v in product.variants if v.get("currency") == currency and v.get("price") is not None]
     return f"{currency} {prices[0]['price']} ({prices[0].get('name') or 'variant'}; Not Verified)" if prices else "Not Available"
 
+LICENCES = ("Professional", "Single Organisation", "Consultant")
+
+def licence_variant(product, licence):
+    matches = [v for v in product.variants if (v.get("name") or "").strip().casefold() == licence.casefold()]
+    return matches[0] if matches else None
+
+def registration_values(product, licence):
+    variant = licence_variant(product, licence)
+    base_slug = product.slug or "" if product.slug else ""
+    licence_slug = {"Professional": "professional", "Single Organisation": "single-organisation", "Consultant": "consultant"}[licence]
+    name = (variant or {}).get("registration_name") or (variant or {}).get("name")
+    slug = (variant or {}).get("registration_slug")
+    return {
+        "name": name or f"{product.name} — {licence}",
+        "slug": slug or f"{base_slug or product.key.removeprefix('package:')}-{licence_slug}",
+        "sku": (variant or {}).get("sku"),
+        "variant": variant,
+    }
+
+def price_value(variant, currency):
+    if not variant or variant.get("currency") != currency or variant.get("price") in (None, ""):
+        return ""
+    return str(variant["price"])
+
+def copy_field(label, value, key):
+    st.caption(label)
+    st.code(value or "", language=None)
+
 def customer_github_url(path):
     return "https://github.com/ayuba-amadi/aa-kuraye-shopify/blob/" + source_commit + "/" + quote(path, safe="/")
 
@@ -170,31 +200,18 @@ page = st.session_state.page_id
 st.title(PAGE_LABELS[page])
 
 if page == "product_catalogue":
-    packaged = [p for p in products if not p.planned]
-    st.caption(f"{len(packaged)} products represented by primary customer packages")
+    st.caption(f"{len(products)} products represented in the catalogue")
     if not inventory_complete:
         st.warning("The inventory snapshot is partial; catalogue counts may be incomplete.")
     search = st.text_input("Search name, code or SKU")
     categories = sorted({p.category for p in products if p.category})
     category = st.selectbox("Category", ["All"] + categories)
-    package_filter = st.selectbox("Package availability", ["All", "Both packages", "Customer only", "Listing only"])
-    currency = st.selectbox("Currency", ["GBP", "NGN", "EUR", "USD"])
-    include_planned = st.checkbox("Show planned Volume 1 entries", value=False)
-    view = st.radio("View", ["Grid", "Table"], horizontal=True)
     filtered = []
     for product in products:
-        if product.planned and not include_planned:
-            continue
         haystack = " ".join([product.name, product.code or ""] + [v.get("sku") or "" for v in product.variants]).casefold()
         if search.casefold().strip() not in haystack:
             continue
         if category != "All" and product.category != category:
-            continue
-        if package_filter == "Both packages" and not (product.customer_path and product.listing_path):
-            continue
-        if package_filter == "Customer only" and not (product.customer_path and not product.listing_path):
-            continue
-        if package_filter == "Listing only" and not (product.listing_path and not product.customer_path):
             continue
         filtered.append(product)
     st.caption(f"{len(filtered)} matching products")
@@ -202,35 +219,15 @@ if page == "product_catalogue":
     pages = max(1, ceil(len(filtered) / per_page))
     page_number = st.number_input("Page", min_value=1, max_value=pages, value=1, step=1)
     visible = filtered[(page_number - 1) * per_page:page_number * per_page]
-    if view == "Table":
-        st.dataframe([{"Name": p.name, "Code": available(p.code), "Category": available(p.category),
-            "Price": price_for(p, currency), "Customer ZIP": "Yes" if p.customer_path else "No",
-            "Listing ZIP": "Yes" if p.listing_path else "No", "Status": "Planned" if p.planned else "Package present"} for p in visible],
-            width="stretch", hide_index=True)
-        for p in visible:
-                st.button(f"View Product · {p.name}", key="table_" + p.key,
-                    on_click=open_product, args=(p.key,))
-    else:
-        for start in range(0, len(visible), 3):
-            cols = st.columns(3)
-            for col, p in zip(cols, visible[start:start + 3]):
-                with col:
-                    st.subheader(p.name)
-                    st.caption(f"{available(p.code)} · {available(p.category)}")
-                    st.write(price_for(p, currency).split(" (")[0])
-                    thumb = thumbnail_path(thumbnail_dir, p.key)
-                    if thumb.is_file():
-                        st.image(str(thumb), width=160)
-                    elif p.images and not p.images[0].get("member"):
-                        image = p.images[0]
-                        try:
-                            st.image(asset_bytes(image["oid"], image["size"]), width=160)
-                        except SourceError:
-                            st.caption("Image preview unavailable")
-                    else:
-                        st.caption("Image Not Available")
-                    st.button("View Product", key="grid_" + p.key,
-                        on_click=open_product, args=(p.key,))
+    for start in range(0, len(visible), 3):
+        cols = st.columns(3)
+        for col, p in zip(cols, visible[start:start + 3]):
+            with col:
+                thumb = thumbnail_path(thumbnail_dir, p.key)
+                if thumb.is_file(): st.image(str(thumb), width=160)
+                st.subheader(p.name)
+                st.caption(f"{available(p.code)} · {available(p.category)}")
+                st.button("View Product", key="grid_" + p.key, on_click=open_product, args=(p.key,))
 else:
     st.button("← Back to Catalogue", key="back_to_catalogue", on_click=return_to_catalogue)
     key = st.session_state.get("selected_product")
@@ -257,77 +254,56 @@ else:
                 product_index.clear()
         except SourceError as exc:
             st.warning(f"Listing package details unavailable: {exc}")
-    for conflict in product.conflicts:
-        st.warning(conflict)
-    st.header("Product identity")
-    identity = (("Name", product.name), ("Code", product.code), ("Category", product.category),
-        ("Version", product.version), ("Slug", product.slug))
-    for label, value in identity:
-        st.write(f"**{label}:** {available(value)}")
-        if label in {"Name", "Slug"}:
-            st.code(str(available(value)), language=None)
-    st.header("Description")
+    for conflict in product.conflicts: st.warning(conflict)
+    st.subheader(product.name)
+    st.caption(f"{available(product.code)} · {available(product.category)}")
+    licence = st.radio("Licence", LICENCES, horizontal=True, key=f"licence_{product.key}")
+    values = registration_values(product, licence)
+    if not values["variant"]: st.info("This licence has no source SKU or price for this product.")
+    st.markdown("### Registration fields")
+    left, right = st.columns(2)
+    with left: copy_field("Name", values["name"], f"name_{product.key}")
+    with right: copy_field("Slug", values["slug"], f"slug_{product.key}")
+    left, right = st.columns(2)
+    with left: copy_field("SKU", values["sku"], f"sku_{product.key}")
+    with right: st.text_input("Status", value="Draft", key=f"status_{product.key}")
     description = customer_description(product)
-    st.write(description or "Not Available")
-    if product.features or product.contents:
-        extras = []
-        if product.features:
-            extras.append("Features\n" + "\n".join(f"- {x}" for x in product.features))
-        if product.contents:
-            extras.append("Package contents\n" + "\n".join(f"- {x}" for x in product.contents))
-        st.write("\n\n".join(extras))
-    st.header("Pricing and licence variants")
-    if product.variants:
-        pricing = []
-        for variant in product.variants:
-            pricing.append({"Licence": variant.get("name") or "Not Available", "SKU": variant.get("sku") or "Not Available",
-                "Currency": variant.get("currency") or "Not Available", "Price": variant.get("price") or "Not Available"})
-        st.dataframe(pricing, hide_index=True, width="stretch")
-        st.caption("Prices are source values and remain subject to commercial verification.")
-        for index, variant in enumerate(product.variants):
-            st.write(f"**{variant.get('name') or 'Licence'}**")
-            if product.customer_path:
-                st.button("Copy Link", key=f"copy_link_{product.key}_{index}")
-                st.button("Download ZIP", key=f"licence_zip_{product.key}_{index}",
-                    on_click=prepare_customer_download, args=(product,))
-    else:
-        st.write("Not Available")
-    st.header("Product images")
-    image_failures = 0
-    if product.images:
-        for image in product.images:
-            try:
-                image_bytes = read_archive_member(listing_bytes, image["member"]) if image["member"] and listing_bytes else asset_bytes(image["oid"], image["size"])
-                dimensions = ""
-                try:
-                    from PIL import Image
-                    from io import BytesIO
-                    with Image.open(BytesIO(image_bytes)) as picture:
-                        dimensions = f" · {picture.width} × {picture.height} px"
-                except (ImportError, OSError, ValueError):
-                    pass
-                st.image(image_bytes, caption=image["filename"] + dimensions, width=320)
-                with st.expander("View full-size " + image["filename"]):
-                    st.image(image_bytes, caption=image["filename"] + dimensions)
-                st.download_button("Download " + image["filename"], image_bytes, file_name=image["filename"], key="image_" + image["path"] + str(image["member"]))
-            except SourceError as exc:
-                image_failures += 1
-        if image_failures:
-            st.info("Some product images are temporarily unavailable.")
-    else:
-        st.write("Not Available")
-    st.header("Customer package")
+    copy_field("Description", description, f"description_{product.key}")
+    prices = st.columns(2)
+    for column, currency in zip(prices, ("NGN", "GBP")):
+        with column: copy_field(f"{currency} price", price_value(values["variant"], currency), f"{currency}_{product.key}")
+    prices = st.columns(2)
+    for column, currency in zip(prices, ("EUR", "USD")):
+        with column: copy_field(f"{currency} price", price_value(values["variant"], currency), f"{currency}_{product.key}")
+    st.caption("Source prices require commercial verification.")
+    github_url = customer_github_url(product.customer_path) if product.customer_path else ""
+    copy_field("Product package link", github_url, f"package_url_{product.key}")
+    if github_url: st.link_button("Open GitHub", github_url)
+    package_bytes = None
     if product.customer_path:
-        st.write(f"Filename: {Path(product.customer_path).name}")
-        github_url = customer_github_url(product.customer_path)
-        st.link_button("Open GitHub file", github_url)
-        st.caption("Private administrator reference; this is not a customer delivery URL.")
-        st.button("Copy GitHub Link", key=f"copy_customer_link_{product.key}")
-        st.button("Prepare administrator customer ZIP download", on_click=prepare_customer_download, args=(product,))
-        if st.session_state.get("customer_download_error"):
-            st.info(st.session_state.customer_download_error)
-        prepared = st.session_state.get("customer_download")
-        if prepared and prepared[0] == product.key:
-            st.download_button("Download customer ZIP", prepared[1], file_name=Path(product.customer_path).name, mime="application/zip")
-    else:
-        st.write("Not Available")
+        try: package_bytes = asset_bytes(product.customer_oid, product.customer_size)
+        except SourceError as exc: st.warning(f"ZIP download unavailable: {exc}")
+    if package_bytes is not None:
+        # Keep the already-fetched bytes scoped to the selected product for the direct download.
+        st.session_state.customer_download = (product.key, package_bytes)
+        st.download_button("Download ZIP", package_bytes, file_name=Path(product.customer_path).name, mime="application/zip", key=f"zip_{product.key}")
+    st.markdown("### Product images")
+    image_blobs = []
+    if product.images:
+        for start in range(0, len(product.images), 4):
+            cols = st.columns(4)
+            for column, image in zip(cols, product.images[start:start + 4]):
+                try:
+                    blob = read_archive_member(listing_bytes, image["member"]) if image["member"] and listing_bytes else asset_bytes(image["oid"], image["size"])
+                    image_blobs.append((image["filename"], blob))
+                    with column:
+                        st.image(blob, caption=image["filename"], use_container_width=True)
+                        with st.expander("Full size"): st.image(blob, use_container_width=True)
+                        st.download_button("Download Image", blob, file_name=image["filename"], key=f"image_{product.key}_{image['filename']}")
+                except SourceError: st.caption("Image unavailable")
+        if image_blobs:
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
+                for filename, blob in image_blobs: output.writestr(filename, blob)
+            st.download_button("Download All Images", archive.getvalue(), file_name=f"{product.key.replace(':', '_')}_images.zip", mime="application/zip")
+    else: st.caption("No original product images available.")
