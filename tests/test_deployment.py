@@ -102,3 +102,25 @@ def test_hosted_denies_missing_token_and_unapproved_admin(monkeypatch):
     with patch.object(st, "secrets", SimpleNamespace(to_dict=lambda: SECRETS)), patch.object(st, "user", user):
         denied = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
     assert not denied.exception and denied.error and not denied.sidebar.radio
+
+
+def test_product_navigation_callbacks_support_back_and_multiple_products(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "hosted")
+    user = SimpleNamespace(is_logged_in=True, get=lambda key: {"email": "admin@example.test", "email_verified": True}.get(key))
+    with patch.object(st, "secrets", SimpleNamespace(to_dict=lambda: SECRETS)), patch.object(st, "user", user):
+        app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
+        assert not app.exception
+        first = app.get("button")[0]
+        first.click().run()
+        assert not app.exception
+        assert app.session_state.page_id == "product_details"
+        first_key = app.session_state.selected_product
+        back = next(button for button in app.get("button") if button.label == "← Back to Catalogue")
+        back.click().run()
+        assert not app.exception
+        assert app.session_state.page_id == "product_catalogue"
+        second = app.get("button")[1]
+        second.click().run()
+        assert not app.exception
+        assert app.session_state.page_id == "product_details"
+        assert app.session_state.selected_product != first_key

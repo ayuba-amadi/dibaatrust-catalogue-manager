@@ -122,7 +122,14 @@ def price_for(product, currency):
 def open_product(key):
     st.session_state.selected_product = key
     st.session_state.page_id = "product_details"
-    st.rerun()
+    st.session_state.nav_widget = "product_details"
+
+def return_to_catalogue():
+    st.session_state.page_id = "product_catalogue"
+    st.session_state.nav_widget = "product_catalogue"
+
+def sync_navigation():
+    st.session_state.page_id = st.session_state.nav_widget
 
 st.markdown("""<style>
 h1, h2, h3 { color: #39217D; }
@@ -132,7 +139,13 @@ st.sidebar.title("Dibaa Trust")
 st.sidebar.caption("Product Catalogue")
 if config.environment == "hosted" and st.sidebar.button("Sign out"):
     st.logout()
-page = st.sidebar.radio("Navigation", [key for key, _ in PAGES], format_func=PAGE_LABELS.__getitem__, key="page_id")
+if st.session_state.get("page_id") not in PAGE_LABELS:
+    st.session_state.page_id = "product_catalogue"
+if st.session_state.get("nav_widget") not in PAGE_LABELS:
+    st.session_state.nav_widget = st.session_state.page_id
+page = st.sidebar.radio("Navigation", [key for key, _ in PAGES], format_func=PAGE_LABELS.__getitem__,
+    key="nav_widget", on_change=sync_navigation)
+page = st.session_state.page_id
 st.title(PAGE_LABELS[page])
 
 if page == "product_catalogue":
@@ -174,8 +187,8 @@ if page == "product_catalogue":
             "Listing ZIP": "Yes" if p.listing_path else "No", "Status": "Planned" if p.planned else "Package present"} for p in visible],
             width="stretch", hide_index=True)
         for p in visible:
-            if st.button(f"View Product · {p.name}", key="table_" + p.key):
-                open_product(p.key)
+                st.button(f"View Product · {p.name}", key="table_" + p.key,
+                    on_click=open_product, args=(p.key,))
     else:
         for start in range(0, len(visible), 3):
             cols = st.columns(3)
@@ -196,9 +209,10 @@ if page == "product_catalogue":
                             st.caption("Image preview unavailable")
                     else:
                         st.caption("Image Not Available")
-                    if st.button("View Product", key="grid_" + p.key):
-                        open_product(p.key)
+                    st.button("View Product", key="grid_" + p.key,
+                        on_click=open_product, args=(p.key,))
 else:
+    st.button("← Back to Catalogue", key="back_to_catalogue", on_click=return_to_catalogue)
     key = st.session_state.get("selected_product")
     if key not in by_key:
         st.info("Select a product from Product Catalogue.")
