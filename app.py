@@ -19,7 +19,7 @@ from catalogue_manager.services.deployment_bundle import load_bundle
 from catalogue_manager.security.access import access_allowed
 from catalogue_manager.services.inventory import load_snapshot
 from catalogue_manager.services.product_catalogue import (ProductView, build_products, enrich_from_listing,
-    read_archive_member, eligible_products, catalogue_category)
+    read_archive_member)
 from catalogue_manager.services.catalogue_cache import thumbnail_path, _write_thumbnail
 from catalogue_manager.ui.navigation import PAGES, PAGE_LABELS
 
@@ -114,7 +114,15 @@ else:
 def asset_bytes(oid: str, size: int | None) -> bytes:
     return hosted_source.read_blob(oid, size) if hosted_source else read_blob(config, oid, size)
 
-catalogue_products = eligible_products(products)
+def eligible_catalogue_products(records):
+    """Keep startup independent of optional helper attributes in a stale hosted module."""
+    return [product for product in records if not product.planned and bool(product.customer_path)]
+
+def catalogue_category_label(product):
+    value = product.category.strip() if isinstance(product.category, str) else ""
+    return value or "Uncategorized"
+
+catalogue_products = eligible_catalogue_products(products)
 by_key = {p.key: p for p in catalogue_products}
 
 def available(value):
@@ -209,7 +217,7 @@ if page == "product_catalogue":
     with controls[0]: search = st.text_input("Search name, code, SKU or category", key="catalogue_search")
     category_counts = {}
     for product in catalogue_products:
-        label = catalogue_category(product)
+        label = catalogue_category_label(product)
         category_counts[label] = category_counts.get(label, 0) + 1
     category_options = [f"All categories ({len(catalogue_products)})"] + [
         f"{label} ({category_counts[label]})" for label in sorted(category_counts)
@@ -218,10 +226,10 @@ if page == "product_catalogue":
     category = category_option.rsplit(" (", 1)[0]
     filtered = []
     for product in catalogue_products:
-        haystack = " ".join([product.name, product.code or "", catalogue_category(product)] + [v.get("sku") or "" for v in product.variants]).casefold()
+        haystack = " ".join([product.name, product.code or "", catalogue_category_label(product)] + [v.get("sku") or "" for v in product.variants]).casefold()
         if search.casefold().strip() not in haystack:
             continue
-        if not category_option.startswith("All categories") and catalogue_category(product) != category:
+        if not category_option.startswith("All categories") and catalogue_category_label(product) != category:
             continue
         filtered.append(product)
     st.caption(f"Showing {len(filtered)} of {len(catalogue_products)} products")
@@ -239,7 +247,7 @@ if page == "product_catalogue":
                 if thumb.is_file(): st.image(str(thumb), width=160)
                 else: st.caption("Thumbnail unavailable")
                 st.subheader(p.name)
-                st.caption(f"{available(p.code)} · {catalogue_category(p)}")
+                st.caption(f"{available(p.code)} · {catalogue_category_label(p)}")
                 st.button(f"View Product · {available(p.code)}", key="grid_" + p.key, on_click=open_product, args=(p.key,))
 else:
     st.button("← Back to Catalogue", key="back_to_catalogue", on_click=return_to_catalogue)

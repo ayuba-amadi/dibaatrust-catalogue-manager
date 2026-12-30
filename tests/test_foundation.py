@@ -18,6 +18,12 @@ def test_config_loading_and_precedence():
     assert config.cache_ttl_seconds == 300
 
 
+def test_product_catalogue_helpers_import_from_repository_src():
+    from catalogue_manager.services.product_catalogue import eligible_products, catalogue_category
+    assert callable(eligible_products)
+    assert callable(catalogue_category)
+
+
 def test_missing_optional_path_and_invalid_required_settings():
     assert load_config({}).source_repository_path is None
     with pytest.raises(ConfigurationError, match="positive integer"):
