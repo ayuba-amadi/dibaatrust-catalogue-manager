@@ -137,4 +137,5 @@ def test_streamlit_inventory_rendering(tmp_path, monkeypatch):
         app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py", default_timeout=10).run()
         assert not app.exception
         assert app.title[0].value == "Product Catalogue"
-        assert any("1 products represented" in item.value for item in app.caption)
+        assert any("1 products available for registration" in item.value for item in app.caption)
+        assert any("Showing 1 of 1 products" in item.value for item in app.caption)

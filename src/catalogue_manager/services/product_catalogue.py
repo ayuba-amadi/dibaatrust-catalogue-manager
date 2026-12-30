@@ -76,6 +76,15 @@ class ProductView:
     conflicts: list[str] = field(default_factory=list)
 
 
+def eligible_products(products: list[ProductView]) -> list[ProductView]:
+    """Products suitable for manual registration; planned records remain in the source list."""
+    return [product for product in products if not product.planned and bool(product.customer_path)]
+
+
+def catalogue_category(product: ProductView) -> str:
+    return product.category.strip() if isinstance(product.category, str) and product.category.strip() else "Uncategorized"
+
+
 def _read_metadata(config, commit: str, path: str) -> dict | list | None:
     try:
         if config.source_repository_path:

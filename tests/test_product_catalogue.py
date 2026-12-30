@@ -8,9 +8,23 @@ from catalogue_manager.config import AppConfig
 from catalogue_manager.repositories.source import SourceError, read_blob
 from catalogue_manager.services.inventory import make_snapshot
 from catalogue_manager.services.product_catalogue import (ProductView, build_products, enrich_from_listing,
-    inspect_zip, read_archive_member, _safe_price)
+    inspect_zip, read_archive_member, _safe_price, eligible_products, catalogue_category)
 
 COMMIT = "a" * 40
+
+
+def test_eligible_catalogue_excludes_planned_and_uncategorised_is_stable():
+    products = [
+        ProductView(key="existing", name="Existing", category="AI Governance",
+                    customer_path="packages/existing.zip"),
+        ProductView(key="planned", name="Planned", planned=True,
+                    customer_path="packages/planned.zip"),
+        ProductView(key="missing", name="Missing package", category="Ignored"),
+        ProductView(key="uncategorised", name="Uncategorised", customer_path="packages/u.zip"),
+    ]
+    eligible = eligible_products(products)
+    assert [product.key for product in eligible] == ["existing", "uncategorised"]
+    assert catalogue_category(eligible[-1]) == "Uncategorized"
 
 
 def fixture_zip(files):

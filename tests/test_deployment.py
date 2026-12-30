@@ -89,7 +89,9 @@ def test_hosted_page_works_without_local_repo_cli_or_inventory(monkeypatch):
         app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
     assert not app.exception
     assert app.title[0].value == "Product Catalogue"
-    assert len(app.get("image")) == 12
+    assert len([button for button in app.get("button") if button.label.startswith("View Product ·")]) == 59
+    assert len(app.get("image")) == 58
+    assert "Showing 59 of 59 products" in [item.value for item in app.caption]
 
 
 def test_hosted_denies_missing_token_and_unapproved_admin(monkeypatch):
@@ -110,7 +112,7 @@ def test_product_navigation_callbacks_support_back_and_multiple_products(monkeyp
     with patch.object(st, "secrets", SimpleNamespace(to_dict=lambda: SECRETS)), patch.object(st, "user", user):
         app = AppTest.from_file(ROOT / "app.py", default_timeout=10).run()
         assert not app.exception
-        first = app.get("button")[0]
+        first = next(button for button in app.get("button") if button.label == "View Product · AAK-AIG-020")
         first.click().run()
         assert not app.exception
         assert app.session_state.page_id == "product_details"
@@ -119,8 +121,9 @@ def test_product_navigation_callbacks_support_back_and_multiple_products(monkeyp
         back.click().run()
         assert not app.exception
         assert app.session_state.page_id == "product_catalogue"
-        second = app.get("button")[1]
+        second = next(button for button in app.get("button") if button.label == "View Product · AAK-GRC-001")
         second.click().run()
         assert not app.exception
         assert app.session_state.page_id == "product_details"
         assert app.session_state.selected_product != first_key
+        assert app.session_state.selected_product.startswith("package:")

@@ -18,7 +18,8 @@ from catalogue_manager.security.hosted import HostedSecurityError, load_hosted_s
 from catalogue_manager.services.deployment_bundle import load_bundle
 from catalogue_manager.security.access import access_allowed
 from catalogue_manager.services.inventory import load_snapshot
-from catalogue_manager.services.product_catalogue import ProductView, build_products, enrich_from_listing, read_archive_member
+from catalogue_manager.services.product_catalogue import (ProductView, build_products, enrich_from_listing,
+    read_archive_member, eligible_products, catalogue_category)
 from catalogue_manager.services.catalogue_cache import thumbnail_path, _write_thumbnail
 from catalogue_manager.ui.navigation import PAGES, PAGE_LABELS
 
@@ -113,7 +114,8 @@ else:
 def asset_bytes(oid: str, size: int | None) -> bytes:
     return hosted_source.read_blob(oid, size) if hosted_source else read_blob(config, oid, size)
 
-by_key = {p.key: p for p in products}
+catalogue_products = eligible_products(products)
+by_key = {p.key: p for p in catalogue_products}
 
 def available(value):
     return value if value not in (None, "", []) else "Not Available"
@@ -200,34 +202,45 @@ page = st.session_state.page_id
 st.title(PAGE_LABELS[page])
 
 if page == "product_catalogue":
-    st.caption(f"{len(products)} products represented in the catalogue")
+    st.caption(f"{len(catalogue_products)} products available for registration")
     if not inventory_complete:
         st.warning("The inventory snapshot is partial; catalogue counts may be incomplete.")
-    search = st.text_input("Search name, code or SKU")
-    categories = sorted({p.category for p in products if p.category})
-    category = st.selectbox("Category", ["All"] + categories)
+    controls = st.columns(2)
+    with controls[0]: search = st.text_input("Search name, code, SKU or category", key="catalogue_search")
+    category_counts = {}
+    for product in catalogue_products:
+        label = catalogue_category(product)
+        category_counts[label] = category_counts.get(label, 0) + 1
+    category_options = [f"All categories ({len(catalogue_products)})"] + [
+        f"{label} ({category_counts[label]})" for label in sorted(category_counts)
+    ]
+    with controls[1]: category_option = st.selectbox("Category", category_options, key="catalogue_category")
+    category = category_option.rsplit(" (", 1)[0]
     filtered = []
-    for product in products:
-        haystack = " ".join([product.name, product.code or ""] + [v.get("sku") or "" for v in product.variants]).casefold()
+    for product in catalogue_products:
+        haystack = " ".join([product.name, product.code or "", catalogue_category(product)] + [v.get("sku") or "" for v in product.variants]).casefold()
         if search.casefold().strip() not in haystack:
             continue
-        if category != "All" and product.category != category:
+        if not category_option.startswith("All categories") and catalogue_category(product) != category:
             continue
         filtered.append(product)
-    st.caption(f"{len(filtered)} matching products")
-    per_page = 12
-    pages = max(1, ceil(len(filtered) / per_page))
-    page_number = st.number_input("Page", min_value=1, max_value=pages, value=1, step=1)
-    visible = filtered[(page_number - 1) * per_page:page_number * per_page]
-    for start in range(0, len(visible), 3):
+    st.caption(f"Showing {len(filtered)} of {len(catalogue_products)} products")
+    if not filtered:
+        st.info("No products match these filters.")
+        if st.button("Reset filters", key="reset_catalogue_filters"):
+            st.session_state.catalogue_search = ""
+            st.session_state.catalogue_category = category_options[0]
+            st.rerun()
+    for start in range(0, len(filtered), 3):
         cols = st.columns(3)
-        for col, p in zip(cols, visible[start:start + 3]):
+        for col, p in zip(cols, filtered[start:start + 3]):
             with col:
                 thumb = thumbnail_path(thumbnail_dir, p.key)
                 if thumb.is_file(): st.image(str(thumb), width=160)
+                else: st.caption("Thumbnail unavailable")
                 st.subheader(p.name)
-                st.caption(f"{available(p.code)} · {available(p.category)}")
-                st.button("View Product", key="grid_" + p.key, on_click=open_product, args=(p.key,))
+                st.caption(f"{available(p.code)} · {catalogue_category(p)}")
+                st.button(f"View Product · {available(p.code)}", key="grid_" + p.key, on_click=open_product, args=(p.key,))
 else:
     st.button("← Back to Catalogue", key="back_to_catalogue", on_click=return_to_catalogue)
     key = st.session_state.get("selected_product")
